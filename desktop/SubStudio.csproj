@@ -7,7 +7,7 @@
     <AssemblyName>SubStudio</AssemblyName>
     <RootNamespace>SubStudio</RootNamespace>
     <Product>SubStudio</Product>
-    <Version>1.4.1</Version>
+    <Version>1.4.2</Version>
     <ApplicationIcon>SubStudio.ico</ApplicationIcon>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <PlatformTarget>x64</PlatformTarget>

@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import base64
-import os
 import re
 from collections import Counter
 from dataclasses import dataclass
@@ -11,6 +10,7 @@ from xml.etree import ElementTree as ET
 
 import edits
 import modules
+from blueprint import reserved_name
 from catalog import _Package, _Spec, _active_files, _yes
 
 _TAGS = {tag.lower(): tag for tag in ("Item", "Structure", "WayPoint", "Gap", "Hull")}
@@ -18,7 +18,7 @@ _TAGS = {tag.lower(): tag for tag in ("Item", "Structure", "WayPoint", "Gap", "H
 
 def library_name(name, occupied=()):
     base = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name).strip().rstrip(". ") or "组合"
-    if os.path.isreserved(base):
+    if reserved_name(base):
         base = "_" + base
     index = 1
     while True:

@@ -13,6 +13,10 @@ permissions:
 jobs:
   unittest:
     runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.12", "3.13", "3.14"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -20,7 +24,7 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
         with:
           enable-cache: true
-          python-version: "3.13"
+          python-version: ${{ matrix.python }}
       - run: uv sync --frozen
       - name: 运行测试
         env:

@@ -1,13 +1,12 @@
 import gzip
-import ntpath
 import re
 import struct
 import zlib
-from pathlib import Path, PureWindowsPath
+from pathlib import Path
 from typing import BinaryIO
 from xml.etree import ElementTree as ET
 
-from blueprint import LIMIT, decode
+from blueprint import LIMIT, decode, reserved_name
 
 _BAD_ARCHIVE = "无法解压这份存档，请选择完整的《潜渊症》战役存档。"
 _BAD_SESSION = "存档中的 gamesession.xml 缺失或无法读取。"
@@ -17,10 +16,7 @@ _BAD_SHIP = "无法读取当前主艇「{}」，请检查存档中的潜艇文�
 def valid_filename(name: str, extension: str = "") -> bool:
     if not name.strip(" .") or re.search(r'[<>:"/\\|?*\x00-\x1f]', name):
         return False
-    filename = name + extension
-    if hasattr(ntpath, "isreserved"):
-        return not ntpath.isreserved(filename)
-    return not filename.endswith((" ", ".")) and not PureWindowsPath(filename).is_reserved()
+    return not reserved_name(name + extension)
 
 
 def decode_player(ship: bytes) -> ET.Element:

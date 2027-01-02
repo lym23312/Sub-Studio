@@ -4,6 +4,7 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from assemblies import library_name
 from blueprint import DEFAULT_GAME, decode
 import edits
 from mod_loader import package_key
@@ -187,6 +188,11 @@ class AssemblyTests(unittest.TestCase):
         self.assertEqual(self.studio.root[0].get("identifier"), "modded")
         self.call("apply_mods", enabled=[], token=self.call("mods")["token"])
         self.assertEqual(self.call("module_list", source="game")["items"][0]["origin"], "vanilla")
+
+    def test_suggested_names_avoid_reserved_devices(self):
+        self.assertEqual(library_name("进水报警"), "进水报警")
+        self.assertEqual(library_name("CON"), "_CON")
+        self.assertEqual(library_name("aux.xml", {"_aux.xml"}), "_aux.xml (2)")
 
     def test_xml_collection_has_independent_keys_and_safe_names(self):
         name = "长名字" * 12 + "/组合"

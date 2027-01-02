@@ -1,6 +1,6 @@
 [project]
 name = "substudio"
-version = "1.4.1"
+version = "1.4.2"
 description = "SubStudio · Barotrauma 蓝图编辑器"
 requires-python = ">=3.12,<3.15"
 dependencies = [

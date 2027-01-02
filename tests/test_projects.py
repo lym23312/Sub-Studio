@@ -118,6 +118,32 @@ class ProjectTests(unittest.TestCase):
         self.assertNotIn("prefab", {row["code"] for row in self.call("scene")["issues"]})
         self.assertEqual(self.call("texture", **args), restored)
 
+    def test_docking_links_are_checked_per_port(self):
+        root = new_design("主艇", "Player", "1.0", "Vanilla")
+        child = ET.SubElement(root, "LinkedSubmarine", name="附艇", pos="0,100")
+        for n in (1, 4):
+            for sub, port in ((root, n), (child, n + 100)):
+                item = ET.SubElement(sub, "Item", ID=str(port), identifier="port", rect=f"{n * 32},0,16,16")
+                ET.SubElement(item, "DockingPort")
+                if sub is root:
+                    item.set("linked", str(n + 100))
+        ET.SubElement(root, "Item", ID="8", identifier="lamp", rect="0,0,16,16", linked="108")
+        cases = {
+            None: [1, 4, 8], "": [1, 4, 8], "4": [1, 8],
+            "1,4": [8], "1, 4": [8], "1,4,8": [8], "1,?,4": [8],
+        }
+        for raw, expected in cases.items():
+            with self.subTest(linkedto=raw):
+                if raw is None:
+                    child.attrib.pop("linkedto", None)
+                else:
+                    child.set("linkedto", raw)
+                self.call("import", data=base64.b64encode(encode(root)).decode(), discard=True)
+                issues = self.call("diagnose")["issues"]
+                errors = [i["ids"][0] for i in issues if i["code"] == "link" and i["severity"] == "error"]
+                self.assertCountEqual(errors, expected)
+                self.assertEqual(self.call("survey")["issues"]["link"], len(expected))
+
     def test_issue_marks_are_specific_to_a_device_scope_and_document(self):
         root = new_design("双泵", "Player", "1.0", "Vanilla")
         for sub in (root, ET.SubElement(root, "LinkedSubmarine", name="附艇")):

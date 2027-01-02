@@ -640,7 +640,7 @@ class Scene:
         return scene
 
     def _relate(self):
-        docking_ports = {s.get("linkedto") for s in self.root.findall("LinkedSubmarine")}
+        docking_ports = {n for sub in self.root.findall("LinkedSubmarine") for n in links(sub)}
         parked = defaultdict(list)
         for n, device in self.entities.items():
             if any(part["name"].lower() == "circuitbox" for part in device["components"]):
@@ -664,7 +664,7 @@ class Scene:
                     if _shared_hud(e, self.entities[target], self.catalog):
                         e.setdefault("sideBySide", []).append(target)
                 else:
-                    if str(id_) in docking_ports and self.elements[id_].find("DockingPort") is not None:
+                    if id_ in docking_ports and self.elements[id_].find("DockingPort") is not None:
                         continue
                     self.issue("link", f"#{id_} 关联的 #{target} 不存在", id_, severity="error", key=target)
             for child in e.get("contents", []):

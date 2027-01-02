@@ -6,6 +6,7 @@ import gzip
 import hashlib
 import io
 import json
+import ntpath
 import os
 import re
 import secrets
@@ -15,7 +16,7 @@ import xml.etree.ElementTree as ET
 import zipfile
 import zlib
 from contextlib import ExitStack
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 
 def find_game():
@@ -66,11 +67,18 @@ def installed_version(game: Path) -> str:
     return f"{major >> 16}.{major & 65535}.{minor >> 16}.{minor & 65535}"
 
 
+def reserved_name(name: str) -> bool:
+    if name.endswith((" ", ".")):
+        return True
+    if hasattr(ntpath, "isreserved"):
+        return ntpath.isreserved(name)
+    return PureWindowsPath(name).is_reserved()
+
+
 def validate_name(name: str) -> str:
     if not isinstance(name, str) or not name.strip() or len(name.encode("utf-16-le")) > 60:
         raise ValueError("名称应为 1 到 30 个字符。")
-    reserved = os.path.isreserved(name) if hasattr(os.path, "isreserved") else Path(name).is_reserved()
-    if name != name.strip() or name.endswith(".") or re.search(r'[<>:"/\\|?*\x00-\x1f]', name) or reserved:
+    if name != name.strip() or re.search(r'[<>:"/\\|?*\x00-\x1f]', name) or reserved_name(name):
         raise ValueError("名称不能包含路径分隔符、Windows 保留名、首尾空格或末尾的句点。")
     return name
 

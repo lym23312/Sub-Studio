@@ -36,7 +36,7 @@ class FileTests(unittest.TestCase):
         ET.SubElement(root, "CustomModField", value="舱室 & <燃料>")
         data = encode(root)
         self.assertEqual(decode(data + b"old bytes").find("CustomModField").get("value"), "舱室 & <燃料>")
-        for name in ["CON", r"..\escape", "目录/名称", "no.", "", "x" * 31]:
+        for name in ["CON", r"..\escape", "目录/名称", "no.", ".", "..", "", "x" * 31]:
             with self.assertRaises(ValueError):
                 validate_name(name)
         with self.assertRaises(ValueError):

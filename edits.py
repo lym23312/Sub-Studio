@@ -204,8 +204,17 @@ def links(element):
         while v := _get(element, "linkedto" + str(len(result))):
             result.append(int(v))
         return result
-    key = "linkedto" if element.tag == "LinkedSubmarine" else "linked"
-    return _ids(_get(element, key))
+    if element.tag == "LinkedSubmarine":
+        result = []
+        for part in _get(element, "linkedto").split(","):
+            try:
+                target = int(part)
+            except ValueError:
+                continue
+            if target > 0:
+                result.append(target)
+        return result
+    return _ids(_get(element, "linked"))
 
 
 def linked_gap(item, catalog, entities):
