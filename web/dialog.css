@@ -560,6 +560,39 @@ dialog.wide {
 .lib-stage {
   min-height: 140px;
 }
+.linked-review .scan-window {
+  height: clamp(120px, 30vh, 258px);
+  padding: 14px;
+}
+.linked-names,
+.linked-info,
+.linked-info label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.linked-names {
+  font-size: 17px;
+  overflow-wrap: anywhere;
+}
+.linked-names svg,
+.linked-info svg {
+  color: var(--accent);
+  flex: none;
+}
+.linked-info {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  font-size: 13px;
+}
+.linked-info > span,
+.linked-names span {
+  color: var(--muted);
+}
+.linked-info select {
+  min-width: 84px;
+  padding: 6px 8px;
+}
 #library-preview dl {
   margin: 0;
   display: grid;

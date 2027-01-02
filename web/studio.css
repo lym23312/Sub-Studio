@@ -437,6 +437,11 @@ button.brand {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.doc-parent {
+  max-width: 40%;
+  font-size: 13px;
+  color: var(--muted);
+}
 .document .kind {
   font-weight: 500;
   font-size: 11px;
@@ -798,13 +803,19 @@ main {
 #popup.context {
   width: min(242px, calc(100vw - 12px));
 }
-#popup.context > strong {
+#popup > strong {
   display: block;
+  max-width: 250px;
   padding: 6px 10px 8px;
   border-bottom: var(--line);
   margin-bottom: 4px;
   color: var(--muted);
   font-size: 12px;
+}
+#popup button + strong {
+  margin-top: 6px;
+  border-top: var(--line);
+  background: var(--paper);
 }
 #popup [data-menu^='delete']:not(:hover) {
   color: var(--danger);
@@ -1071,7 +1082,8 @@ footer button {
   }
 }
 @media (max-width: 960px) {
-  #theme-toggle span {
+  #theme-toggle span,
+  .document .doc-parent ~ .kind {
     display: none;
   }
   .bar {

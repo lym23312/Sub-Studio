@@ -25,6 +25,7 @@ async function readScene(options) {
     trace,
     operations: options.operations,
     main: options.main,
+    scope: options.scope,
     revision: options.revision,
     session: options.session,
   })

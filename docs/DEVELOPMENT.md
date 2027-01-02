@@ -37,6 +37,7 @@ uv run python -m unittest discover -s tests -t . -v
 | 功能 | 文件 |
 | --- | --- |
 | 打开、保存、导出 | `studio.py`、`blueprint.py` |
+| 关联艇拆分与对接口匹配 | `linked_sub.py`、`studio.py` |
 | 战役存档 | `save_reader.py`、`campaign_import.py`、`campaign_output.py` |
 | 读取原版和 Mod | `catalog.py`、`mod_loader.py` |
 | 编辑和撤销 | `edits.py`、`changes.py`、`studio.py` |

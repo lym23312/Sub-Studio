@@ -176,6 +176,18 @@ class Textures:
         custom.update(preview.preview_imports(preview.skins))
         return base, custom
 
+    def linked_assets(self, catalog, path, root):
+        from skinpack import _SKIN_ID
+
+        assets = self
+        if path:
+            incoming = Textures()
+            incoming.restore(self.base_catalog(catalog), path, root)
+            catalog, assets = self.with_imports(catalog, incoming.skins)
+        if any(_SKIN_ID.fullmatch(key) and key not in catalog.prefabs for key in _identifiers(root)):
+            raise ValueError("关联艇缺少自定义贴图，请从蓝图库选择带有素材的项目。")
+        return catalog, assets
+
     def preview_imports(self, captured):
         custom = {}
         for key in captured:

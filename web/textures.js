@@ -1,6 +1,7 @@
 import { $, $$, esc, icon, actionBtn, dialog, close, toast, searchBox } from './ui.js'
 import { call, guard } from './client.js'
 import { Art } from './art.js'
+import { fileData } from './import-files.js'
 
 export function imageDialog(app, { target, file, point } = {}) {
   const chosen = target || app.view.byId[app.getIds()[0]]
@@ -192,13 +193,7 @@ export function imageDialog(app, { target, file, point } = {}) {
           name: skin ? '' : name.value.trim(),
         }
         if (donor) args.fromPrefab = donor
-        else
-          args.data = await new Promise((resolve, reject) => {
-            const reader = new FileReader()
-            reader.onload = () => resolve(reader.result.split(',')[1])
-            reader.onerror = () => reject(reader.error)
-            reader.readAsDataURL(photo)
-          })
+        else args.data = await fileData(photo)
         if (!button.isConnected || !m.open) return
         const texture = await call('texture', args)
         if (!button.isConnected || !m.open) return

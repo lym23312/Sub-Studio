@@ -27,7 +27,7 @@ import { gestures, tools } from './gestures.js'
 import { installReview } from './review.js'
 import { installAnnotations } from './annotations.js'
 import { imageDialog } from './textures.js'
-import { pickFile } from './import-files.js'
+import { fileData, pickFile } from './import-files.js'
 import { importDialog, inspectCampaign, releaseCampaign } from './campaign.js'
 import {
   initializePanels,
@@ -315,9 +315,13 @@ function chrome() {
     view.movingWire = app.connecting?.wireId
     view.dirty = true
   }
+  const linked = s.scope >= 0
+  const parent = linked ? `<span class="doc-parent truncate">${esc(s.mainName)}.sub</span> › ` : ''
+  const name = linked ? s.meta.name : s.mainName + '.sub'
+  const title = linked ? s.mainName + '.sub › ' + name : s.mainName
   $('#doc-title').innerHTML =
-    `${s.dirty ? '<b class="dot" title="有未保存的修改"></b>' : ''}<strong title="${esc(s.meta.name)}">${esc(s.meta.name)}.sub</strong><span class="kind">${esc(types[s.kind])}</span>${icon('chevron-down', 15)}`
-  document.title = (s.dirty ? '* ' : '') + s.meta.name + ' · SubStudio'
+    `${s.dirty ? '<b class="dot" title="有未保存的修改"></b>' : ''}${parent}<strong title="${esc(title)}">${esc(name)}</strong><span class="kind">${esc(types[s.kind])}</span>${icon('chevron-down', 15)}`
+  document.title = (s.dirty ? '* ' : '') + title + ' · SubStudio'
   $('#canvas-stamp').textContent =
     view.mode === 'agent'
       ? 'AGENT  /  R' + s.revision + '   ·   ID + 坐标'
@@ -576,7 +580,8 @@ async function refresh(force = false, opts = {}) {
     !current ||
     s.session !== current.session ||
     s.document !== current.document ||
-    s.scope !== current.scope
+    s.scope !== current.scope ||
+    s.scopeRevision !== current.scopeRevision
   const fresh = !app.catalog || app.catalog.revision !== s.catalogRevision || current?.session !== s.session
   const coverage = view.analysis?.mode === 'coverage' && !reset
   if (fresh) {
@@ -796,12 +801,7 @@ async function importFile(file, point) {
   const assembly = /\.xml$/i.test(file.name)
   if (!assembly && !/\.sub$/i.test(file.name)) throw Error('请选择 .sub 蓝图、.save 存档或 .xml 组合')
   if (assembly && file.size > 64 * 1024 * 1024) throw Error('组合文件超过 64 MiB')
-  const data = await new Promise((resolve, reject) => {
-    const reader = new FileReader()
-    reader.onload = () => resolve(reader.result.split(',')[1])
-    reader.onerror = () => reject(reader.error)
-    reader.readAsDataURL(file)
-  })
+  const data = await fileData(file)
   if (assembly) return dlg.modules(point, 'file', { data, filename: file.name })
   await dlg.openDoc('import', { data })
 }
@@ -863,7 +863,13 @@ async function action(a, el) {
   if (a === 'save' || a === 'save-as') {
     await finishEditing()
     const showOptions = !!el && ['Player', 'Shuttle', 'OutpostModule'].includes(app.scene.mainKind)
-    return dlg.save('save', a === 'save-as' || showOptions)
+    return dlg.save('save', { saveAs: a === 'save-as' || showOptions })
+  }
+  if (a === 'linked-save' || a === 'linked-export' || a === 'linked-replace') {
+    await finishEditing()
+    if (app.scene.scope < 0) throw Error('请先选择关联艇')
+    if (a === 'linked-replace') return dlg.library(true)
+    return dlg.save(a === 'linked-save' ? 'save' : 'export', { linked: true })
   }
   if (a === 'download' || a === 'publish' || a === 'pack') {
     await finishEditing()
@@ -872,6 +878,13 @@ async function action(a, el) {
   if (a === 'png') return dlg.screenshot()
   if (a === 'export')
     return popup(el, [
+      ...(app.scene.scope < 0 ? [] : [
+        '关联艇 · ' + app.scene.meta.name,
+        ['linked-export', 'file-down', '单独导出关联艇'],
+        ['linked-save', 'file-plus-2', '另存为项目'],
+        ['linked-replace', 'refresh-cw', '替换关联艇'],
+        '整艇 · ' + app.scene.mainName,
+      ]),
       ['save-as', 'file-plus-2', '另存为项目', 'Ctrl+Shift+S'],
       ...(!app.scene.customTextures ? [['download', 'file-down', '导出 .sub 文件']] : []),
       ['pack', 'boxes', '导出 Mod 压缩包'],
@@ -1054,7 +1067,7 @@ async function closeDocument(host, restart = false) {
     const choice = await dlg.askClose(app.scene.mainName)
     if (choice === 'cancel') return
     if (!same(version, app.scene)) throw Error('蓝图已变更，请重新确认')
-    if (choice === 'save') return await dlg.save('save', false, () => finish())
+    if (choice === 'save') return await dlg.save('save', { afterSave: () => finish() })
     if (choice === 'discard') await finish(true)
   } catch (error) {
     if (error.status === 409) await refresh()

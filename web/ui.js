@@ -150,11 +150,11 @@ export function popup(el, items, context = null) {
   menu.innerHTML =
     (context?.title ? `<strong class="truncate">${esc(context.title)}</strong>` : '') +
     items
-      .map((i) =>
-        i
-          ? `<button data-menu="${esc(i[0])}" class="${i[4] ? 'active' : ''}">${icon(i[1], 16)}<span class="truncate">${esc(i[2])}</span><kbd>${esc(i[3] || '')}</kbd></button>`
-          : '<hr>'
-      )
+      .map((i) => {
+        if (!i) return '<hr>'
+        if (typeof i === 'string') return `<strong class="truncate" title="${esc(i)}">${esc(i)}</strong>`
+        return `<button data-menu="${esc(i[0])}" class="${i[4] ? 'active' : ''}">${icon(i[1], 16)}<span class="truncate">${esc(i[2])}</span><kbd>${esc(i[3] || '')}</kbd></button>`
+      })
       .join('')
   menu.hidden = false
   menu.scrollTop = 0
@@ -166,8 +166,8 @@ export function popup(el, items, context = null) {
   }
   const r = el.getBoundingClientRect()
   menu.style.left = clamp(r.left, 4, window.innerWidth - menu.offsetWidth - 8) + 'px'
-  menu.style.top =
-    (r.bottom + menu.offsetHeight + 4 > innerHeight ? r.top - menu.offsetHeight - 5 : r.bottom + 5) + 'px'
+  const top = r.bottom + menu.offsetHeight + 4 > innerHeight ? r.top - menu.offsetHeight - 5 : r.bottom + 5
+  menu.style.top = Math.max(4, top) + 'px'
 }
 export function download(blob, name) {
   const a = document.createElement('a')

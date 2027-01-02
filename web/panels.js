@@ -548,7 +548,7 @@ function summaryPanel() {
   return `<section class="identity">
     <div class="overview-name"><div><div class="doc-label"><span>${esc(brief)}</span></div>
     <h2 class="${s.display.length > 13 ? 'long-name' : ''}" title="${esc(s.display)}">${title}</h2></div><div class="doc-tier">${tier ? esc(tier) : icon(icons[s.kind] || 'ship', 28)}</div></div>
-    <div class="doc-sub"><code title="${esc(m.name)}.sub">${esc(m.name)}.sub</code><span>${esc(origin[s.origin])}</span></div>
+    <div class="doc-sub"><code title="${esc(s.mainName)}.sub">${esc(s.mainName)}.sub</code><span>${esc(origin[s.origin])}</span></div>
     <div class="minimap" title="蓝图导航"><canvas id="navigator" aria-label="蓝图导航"></canvas><i class="mini-viewport" aria-hidden="true" hidden></i></div>
     <div class="mini-caption"><span>${icon('move-horizontal', 15)} ${Math.round(s.bounds[2])} px</span><span>${icon('move-vertical', 15)} ${Math.round(s.bounds[3])} px</span></div>
     ${links}

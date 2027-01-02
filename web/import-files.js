@@ -1,5 +1,14 @@
 const selectionError = '请选中一份存档'
 
+export function fileData(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(reader.result.split(',')[1])
+    reader.onerror = () => reject(reader.error)
+    reader.readAsDataURL(file)
+  })
+}
+
 function addSave(current, file) {
   if (!/\.save$/i.test(file.name)) return current
   if (current) throw Error(selectionError)

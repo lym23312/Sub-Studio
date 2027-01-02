@@ -86,7 +86,8 @@ INSTRUCTIONS = (
     "extract_submarine(path) 预览单人或联机战役的主艇。明确要求提取时才指定 destination 为 desktop 或 local。"
     "用 overview(section='mods') 读取已安装内容包。apply_mods 默认只改编辑器，玩家明确要求同步游戏时才设置 writeGame=true。"
     "用 overview(section='diagnose') 检查舱室、路径点和接线，修复后复查。"
-    "保存前用 save_options 读取售价、初始配备或港口建设条件。港口模块用 document 的 publish 或导出 ZIP。"
+    "保存前用 save_options 读取售价、初始配备或港口建设条件。单独保存或导出关联艇时给 document 传 scope=关联艇序号，从 0 起。"
+    "港口模块用 document 的 publish 或导出 ZIP。"
     "issues 为待处理项，unimportantIssues 是玩家标为不重要的检查项，默认保留玩家的设计。"
     "只有明确要求持久化时才调用 document 的 save、export 或 publish。"
 )
@@ -114,6 +115,7 @@ def schema():
         "modes": MODES,
         "saveOptions": [
             {"action": "save_options"},
+            {"action": "save_options", "scope": 0},
             {"action": "save_options", **stamp, "ship": {"price": 25000, "ismanuallyoutfitted": True}},
             {"action": "save_options", **stamp, "harbor": {
                 "enabled": True, "category": "medical", "price": 680, "timeStepsToBuild": 3,
@@ -298,6 +300,11 @@ def schema():
             {"action": "new", **stamp, "kind": "Player", "name": "设计一号"},
             {"action": "import", **stamp, "path": "输入.sub"},
             {"action": "scope", **stamp, "scope": -1},
+            {"action": "snapshot", **stamp, "scope": 0, "mode": "clean"},
+            {"action": "export", **stamp, "scope": 0, "path": "穿梭艇.sub"},
+            {"action": "replace_linked", **stamp, "scope": 0, "key": "<library.items[].key>"},
+            {"action": "replace_linked", **stamp, "scope": 0, "key": "<library.items[].key>",
+             "token": "<预演返回的 token>", "dryRun": False},
             {"action": "save", **stamp, "name": "设计一号"},
             {"action": "export", **stamp, "path": "独立导出.sub"},
             {"action": "export", **stamp, "path": "带贴图的蓝图.zip"},
@@ -308,7 +315,8 @@ def schema():
             "CLI 调用 snapshot 时用 --out 指定 PNG 路径。MCP 的 snapshot 直接返回图片及坐标映射。",
             "edit 预演传 dryRun=true，提交传 dryRun=false。as 为本批次内新增对象的别名。",
             "连接前以 inspect 或 prefabs(details=true) 返回的 pins[].name 为准。槽位和组件序号从 0 开始。",
-            "scope=-1 为主艇，0 起对应 linked 数组。save 保存到 Projects，所用贴图保存在同名 .assets/Skins 目录。",
+            "scope=-1 为主艇，0 起对应 linked 数组。save、export、publish 省略 scope 时保存整艇，传入关联艇序号时只保存该艇。",
+            "save 保存到 Projects，所用贴图保存在同名 .assets/Skins 目录。replace_linked 用 key 或 .sub 路径 path，可用 port 指定新艇的对接口 ID。",
             "export 按路径扩展名选择 .sub 或 .zip。使用自定义贴图时请导出 .zip。"
             "publish 导出至 LocalMods。update=true 先预览替换；用户确认后用原参数及返回的 confirmation 再提交。",
         ],
@@ -371,7 +379,7 @@ def _prepare_transfer(data):
                 item.update(_assembly_file(item.pop("assemblyPath")))
                 operations[i] = item
         data["operations"] = operations
-    if data["action"] in ("import", "texture") and "path" in data:
+    if data["action"] in ("import", "replace_linked", "texture") and "path" in data:
         extensions = TEXTURES if data["action"] == "texture" else (".sub",)
         source = _file(data.pop("path"), *extensions)
         data["data"] = base64.b64encode(source.read_bytes()).decode("ascii")
@@ -397,7 +405,9 @@ class Client:
 
     def _request(self, data=None):
         if data is not None:
-            if data["action"] in ("edit", "undo", "redo", "save_options", "save", "publish", "module_insert", "propose"):
+            if data["action"] in (
+                "edit", "undo", "redo", "save_options", "save", "publish", "module_insert", "propose", "replace_linked"
+            ):
                 data = dict(data, by=self.source)
             return self._send("POST", "/api", data)
         health = self._send("GET", "/health")
@@ -578,8 +588,24 @@ class Client:
             async with self.lock:
                 await self._ready()
                 return await asyncio.to_thread(self._extract_submarine, source, destination)
+        scope = data.get("scope", -1)
+        if type(scope) is not int or scope < -1:
+            raise ValueError("scope 应为 -1 或从 0 开始的关联艇序号。")
+        if action == "scope" and "scope" not in data:
+            raise ValueError("请指定编辑目标，scope=-1 为主艇，0 起为关联艇。")
+        if action == "replace_linked":
+            if scope < 0:
+                raise ValueError("请用 scope 指定要替换的关联艇序号。")
+            if sum(k in data for k in ("key", "path", "data")) != 1:
+                raise ValueError("请选择一个蓝图库 key 或 .sub 文件路径。")
+            if data.get("dryRun") is False and not data.get("token"):
+                raise ValueError("请先预演替换，再带上返回的 token 提交。")
+        if action == "save_options" and scope >= 0 and any(k in data for k in ("ship", "harbor", "description")):
+            raise ValueError("关联艇设置请在单独保存或导出时一并提交。")
         if action == "snapshot":
             sources = sum(("key" in data, "module" in data, "assemblyKey" in data or "assemblyPath" in data))
+            if "scope" in data and (sources or data.get("main") or data.get("mode") == "palette"):
+                raise ValueError("scope 仅用于预览当前文档的主艇或关联艇。")
             if sources > 1 or (sources and ("operations" in data or data.get("mode") == "palette")):
                 raise ValueError("请单独预览蓝图库文件或组合。")
         readonly = {
@@ -614,9 +640,9 @@ class Client:
             or (action == "save_options" and any(k in data for k in ("ship", "harbor", "description")))
         ):
             _stamp(data)
-        if action in ("edit", "generate", "save_options", "module_save", "module_insert", "module_import", "module_delete") and not isinstance(
-            data.setdefault("dryRun", True), bool
-        ):
+        if action in (
+            "edit", "generate", "save_options", "replace_linked", "module_save", "module_insert", "module_import", "module_delete"
+        ) and not isinstance(data.setdefault("dryRun", True), bool):
             raise ValueError("dryRun 应为布尔值。使用 true 预演，false 提交。")
         if action == "snapshot" and data.get("mode") == "palette":
             keys = data.get("keys")
@@ -639,11 +665,14 @@ class Client:
                 if "session" in data or "revision" in data:
                     _check_version(data, state)
                 if action == "snapshot":
+                    if "scope" in data and scope != state["scope"] and "operations" in data:
+                        raise ValueError("请先切换到目标艇再预演修改。")
                     return await self._render(data, state)
-                if state["mainKind"] in ("Player", "Shuttle") and "preview" not in data:
+                if "preview" not in data and (scope >= 0 or state["mainKind"] in ("Player", "Shuttle")):
+                    source = {"scope": scope} if scope >= 0 else {"main": True}
                     clean = await self._render(
                         {
-                            "main": True,
+                            **source,
                             "mode": "clean",
                             "width": 640,
                             "height": 360,
@@ -659,7 +688,7 @@ class Client:
                     raise ValueError("当前服务未返回 ZIP 包。请先保存现有编辑，再用支持贴图导出的服务重试。")
                 atomic_save(target, result)
                 return dict(
-                    path=str(target), bytes=len(result), session=data["session"], revision=data["revision"]
+                    path=str(target), bytes=len(result), session=data["session"], revision=data["revision"], savedScope=scope
                 )
             return result
 
@@ -667,6 +696,7 @@ class Client:
 def mcp_server():
     from mcp.server.fastmcp import FastMCP
     from mcp.types import CallToolResult, ImageContent, TextContent, ToolAnnotations
+    from pydantic import StrictBool, StrictInt
 
     client = Client(source="MCP")
     app = FastMCP("SubStudio", instructions=INSTRUCTIONS, log_level="WARNING")
@@ -889,6 +919,7 @@ def mcp_server():
             "circuit 用 ids=[电路盒 ID] 查看内部元件、端口和接线。可带 operations 预演，rect 使用盒内坐标。\n"
             "agent 或 design 单选炮塔时显示射界，turretArc.pivot 为转轴游戏坐标，handles 为各手柄的截图像素坐标。\n"
             "lighting=true 显示编辑器灯光预览。lightTime 为闪烁和脉冲取样时间（秒），默认 0。\n"
+            "scope 省略时预览当前视图，-1 预览主艇，0 起预览对应关联艇。只有当前视图可预演 operations。\n"
             "key 预览蓝图，module 预览保存的组合，assemblyKey 预览游戏组合。手动 XML 传 assemblyPath，含多个组合时同时传 assemblyKey。预览保留当前文档。\n"
             "palette 用 keys 传 1 至 24 个 prefabs 搜索结果的 key，对照部件实物，无需提前放置。\n"
             "可传入 operations 和当前 session、revision 预览修改并返回变更及新增问题，不写入会话。"
@@ -896,6 +927,7 @@ def mcp_server():
     )
     async def snapshot(
         mode: SnapshotMode = "agent",
+        scope: StrictInt | None = None,
         ids: list[int | str] | None = None,
         pin: str | None = None,
         hypothetical: dict[str, str] | None = None,
@@ -923,6 +955,7 @@ def mcp_server():
                 dict(
                     action="snapshot",
                     mode=mode,
+                    scope=scope,
                     ids=ids,
                     pin=pin,
                     hypothetical=hypothetical,
@@ -1186,7 +1219,8 @@ def mcp_server():
     @app.tool(
         annotations=change,
         description=(
-            "不传参数读取主蓝图的保存选项。修改只传变动字段和 session、revision，默认预演，dryRun=false 提交并支持撤销。\n"
+            "默认读取主蓝图的保存选项。修改主艇时只传变动字段和 session、revision，默认预演，dryRun=false 提交并支持撤销。\n"
+            "scope 从 0 起读取关联艇设置。修改关联艇的保存选项时请将字段与 scope 一起交给 document(save/export/publish)。\n"
             "潜艇或穿梭艇传 ship，如 {price:25000,ismanuallyoutfitted:true}。minPrice 和 factions 只读。\n"
             "站点模块传 harbor。enabled 开启港口建设，category 分类，price 建造价格，timeStepsToBuild 工作班次，"
             "materials 为 [{item:'steel',amount:5}]，requiredResearch 为单项科技 ID 或空串，"
@@ -1195,6 +1229,7 @@ def mcp_server():
         ),
     )
     async def save_options(
+        scope: StrictInt | None = None,
         ship: dict[str, Any] | None = None,
         harbor: dict[str, Any] | None = None,
         description: str | None = None,
@@ -1203,7 +1238,7 @@ def mcp_server():
         dryRun: bool = True,
     ) -> dict[str, Any]:
         return await client.call(_compact(dict(
-            action="save_options", ship=ship, harbor=harbor, description=description,
+            action="save_options", scope=scope, ship=ship, harbor=harbor, description=description,
             session=session, revision=revision, dryRun=dryRun,
         )))
 
@@ -1211,7 +1246,9 @@ def mcp_server():
         annotations=change,
         description=(
             "open 用蓝图库 key 打开，new 用 name、kind 创建，import 从本机 path 读取 .sub。\n"
-            "close 关闭当前蓝图。仅 discard=true 才丢弃未保存内容。scope=-1 编辑主艇，0 起编辑关联艇。undo/redo 撤销或重做，reload 刷新 Mod。\n"
+            "close 关闭当前蓝图。仅 discard=true 才丢弃未保存内容。action=scope 切换编辑目标，-1 为主艇，0 起对应 linked 数组。\n"
+            "undo/redo 撤销或重做，reload 刷新 Mod。save、export、publish 省略 scope 或传 -1 保存整艇，scope>=0 仅输出对应关联艇。\n"
+            "replace_linked 指定 scope 和来源（蓝图库 key 或 .sub 路径 path），port 可指定新艇对接口 ID。默认预演，核对后用原参数、token 和 dryRun=false 提交。\n"
             "save 保存项目与 Skins。export 按 path 导出 .sub 或 .zip，依赖自定义贴图时请选择 .zip。\n"
             "save、publish、export 可直接附带 save_options 中的 ship 或 harbor 改动。"
             "publish 将蓝图、贴图及已启用的港口建设配置写入游戏 LocalMods，港口建设也可导出完整 .zip。\n"
@@ -1220,15 +1257,18 @@ def mcp_server():
     )
     async def document(
         action: Literal[
-            "open", "new", "import", "scope", "save", "export", "publish", "undo", "redo", "reload", "close"
+            "open", "new", "import", "scope", "replace_linked", "save", "export", "publish", "undo", "redo", "reload", "close"
         ],
         session: str,
         revision: int,
         key: str | None = None,
         name: str | None = None,
         kind: Kind | None = None,
-        scope: int | None = None,
+        scope: StrictInt | None = None,
         path: str | None = None,
+        port: StrictInt | None = None,
+        token: str | None = None,
+        dryRun: StrictBool | None = None,
         discard: bool = False,
         update: bool = False,
         confirmation: str | None = None,
@@ -1239,6 +1279,8 @@ def mcp_server():
         configured = ship is not None or harbor is not None or description is not None
         if configured and action not in ("save", "publish", "export"):
             raise ValueError("请在保存或导出时提供设置。")
+        if action != "replace_linked" and (port is not None or token is not None or dryRun is not None):
+            raise ValueError("port、token 和 dryRun 仅用于 replace_linked。")
         return await client.call(
             _compact(
                 dict(
@@ -1250,6 +1292,9 @@ def mcp_server():
                     kind=kind,
                     scope=scope,
                     path=path,
+                    port=port,
+                    token=token,
+                    dryRun=dryRun,
                     discard=discard,
                     update=update,
                     confirmation=confirmation,
@@ -1301,6 +1346,7 @@ def parser():
   .\Agent.cmd snapshot --out parts.png --mode palette --keys reactor1 junctionbox pump
   $ships = .\Agent.cmd call '{"action":"library","kind":"Shuttle","source":"vanilla"}' | ConvertFrom-Json
   .\Agent.cmd snapshot --mode clean --key $ships.items[0].key --out shuttle.png
+  .\Agent.cmd snapshot --mode clean --scope 0 --out linked.png
   .\Agent.cmd call '{"action":"find","q":"水泵","limit":5}'
   .\Agent.cmd call '{"action":"extract_submarine","path":"战役.save"}'
   .\Agent.cmd snapshot --out detail.png --mode wires --ids 154
@@ -1395,6 +1441,7 @@ def parser():
     shot.add_argument("--mount",nargs=2,action="append",metavar=("ID","KEY"),help="在预留炮座上试装，可重复")
     shot.add_argument("--ids", nargs="+", type=int, help="聚焦指定实体")
     shot.add_argument("--key", help="查看指定蓝图库项目，不切换当前文档")
+    shot.add_argument("--scope", type=int, help="默认当前视图，-1 为主艇，0 起为关联艇")
     shot.add_argument("--module", help="按名称预览组合")
     shot.add_argument("--assembly-key", dest="assemblyKey", help="游戏物品组合的 key")
     shot.add_argument("--assembly-path", dest="assemblyPath", help="游戏物品组合 XML 路径")

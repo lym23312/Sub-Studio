@@ -28,6 +28,7 @@ import { Art } from './art.js'
 import { circuitSnapshot } from './box-graph.js'
 import { modLoader } from './mods.js'
 import { initSaveFields, saveFields } from './save-options.js'
+import { fileData } from './import-files.js'
 
 let app
 const cancel = actionBtn('close', '', '取消', '', 'outline')
@@ -335,23 +336,68 @@ export async function openDoc(action, params) {
     )
   else await next(false)
 }
-export async function library() {
+async function reviewLinked(request, owner) {
+  const result = await call('replace_linked', { ...request, dryRun: true, image: true })
+  if (!owner.isConnected || !$('#modal').open) return
+  const { name, oldName, kind, count, mainPort, childPort, ports, preview, token } = result
+  const dock = ports.length > 1
+    ? `<select id="linked-port" aria-label="新艇对接口">${ports.map((id) =>
+      `<option value="${id}" ${id === childPort ? 'selected' : ''}>#${id}</option>`).join('')}</select>`
+    : '#' + childPort
+  const modal = dialog(
+    '替换关联艇',
+    `<div class="linked-names"><span>${esc(oldName)}</span>${icon('arrow-right')}<strong>${esc(name)}</strong></div>
+    ${preview ? `<div class="scan-window"><img alt="新艇预览" src="data:image/png;base64,${esc(preview)}"></div>` : ''}
+    <div class="linked-info"><span>${esc(types[kind])} · ${num(count)} 个对象</span>
+      ${mainPort == null ? '' : `<label>主艇 #${mainPort} ${icon('link-2', 16)} 新艇 ${dock}</label>`}</div>`,
+    '<button id="linked-back">重新选择</button><span class="spacer"></span>' + cancel + ok('替换'),
+    'medium linked-review'
+  )
+  on('#linked-back', () => library(true))
+  const port = $('#linked-port')
+  const confirm = $('#confirm')
+  if (port) port.onchange = () => app.run(async () => {
+    confirm.disabled = port.disabled = true
+    try {
+      await reviewLinked({ ...request, port: Number(port.value) }, port)
+    } finally {
+      port.disabled = false
+    }
+  })
+  on('#confirm', async () => {
+    if (port) port.disabled = true
+    try {
+      await call('replace_linked', { ...request, token, dryRun: false })
+      if (confirm.isConnected) close()
+      await app.refresh()
+    } finally {
+      if (port) port.disabled = false
+    }
+  })
+  modal.querySelector('.dialog-actions [data-action=close]').focus()
+}
+export async function library(replacing = false) {
+  const target = replacing && { ...guard(app.scene), scope: app.scene.scope }
+  const kinds = replacing ? { Shuttle: types.Shuttle, Player: types.Player } : types
   const intro = `<div class="library-filters">${searchBox('lib-search', '名称、文件名或 Mod')}
-    <select id="lib-kind" aria-label="蓝图类型"><option value="">全部类型</option>${pickOptions(types, '')}</select>
+    <select id="lib-kind" aria-label="蓝图类型"><option value="">全部类型</option>${pickOptions(kinds, replacing ? app.scene.kind : '')}</select>
     <select id="lib-source" aria-label="蓝图来源"><option value="">全部来源</option>${pickOptions({ project: origin.project, local: origin.local, extracted: origin.extracted, vanilla: origin.vanilla, mod: origin.mod }, '')}</select>
     <button type="button" id="lib-layout" class="outline" aria-label="缩略图网格"></button>
     ${actionBtn('refresh-library', 'refresh-cw', '', '刷新蓝图库', 'outline')}</div>`
   const m = dialog(
-    '蓝图库',
+    replacing ? '替换关联艇 · ' + app.scene.meta.name : '蓝图库',
     intro +
       `<div class="library-layout">
       <div id="library-grid" class="scroll">${empty('正在读取蓝图库…', 'library')}</div>
       <div id="library-preview" hidden></div>
     </div>`,
     '<span id="lib-count"></span><span class="spacer"></span>' +
-      actionBtn('import', 'upload', '导入文件', '导入蓝图、战役存档或组合', 'outline') +
-      actionBtn('new', 'file-plus-2', '新建蓝图', '新建蓝图', 'outline') +
-      `<button type="button" class="solid" id="lib-open" disabled>${icon('folder-open', 17)}打开蓝图</button>`,
+      (replacing
+        ? `<input id="linked-file" type="file" accept=".sub" hidden>
+          <button class="outline" id="linked-browse">${icon('upload', 17)}选择 .sub 文件</button>`
+        : actionBtn('import', 'upload', '导入文件', '导入蓝图、战役存档或组合', 'outline') +
+          actionBtn('new', 'file-plus-2', '新建蓝图', '新建蓝图', 'outline')) +
+      `<button type="button" class="solid" id="lib-open" disabled>${icon('folder-open', 17)}${replacing ? '预览替换' : '打开蓝图'}</button>`,
     'wide library'
   )
   m.querySelector('#lib-search').focus()
@@ -580,7 +626,7 @@ export async function library() {
   const load = async (refresh) => {
     const data = await call('library', { refresh, limit: 2000 })
     if (!grid.isConnected) return
-    all = data.items
+    all = replacing ? data.items.filter((row) => Object.hasOwn(kinds, row.kind)) : data.items
     if (refresh) cache.clear()
     extracted.hidden = !all.some((item) => item.source === 'extracted')
     if (extracted.hidden && extracted.selected) sourceFilter.value = ''
@@ -593,9 +639,42 @@ export async function library() {
     )
     paint()
   }
+  async function choose(source) {
+    if (!replacing) return openDoc('open', source)
+    if (grid.inert) return
+    grid.inert = open.disabled = true
+    try {
+      await reviewLinked({ ...target, ...source }, grid)
+    } finally {
+      grid.inert = false
+      open.disabled = !active
+    }
+  }
+  if (replacing) {
+    const input = $('#linked-file')
+    async function fromFile(file) {
+      if (!file || !/\.sub$/i.test(file.name)) throw Error('请选择一份 .sub 蓝图')
+      const data = await fileData(file)
+      if (m.open && input.isConnected) await choose({ data })
+    }
+    $('#linked-browse').onclick = () => input.click()
+    input.onchange = () => {
+      const file = input.files[0]
+      input.value = ''
+      if (file) app.run(() => fromFile(file))
+    }
+    m.ondrop = (ev) => {
+      ev.preventDefault()
+      ev.stopPropagation()
+      if (!input.isConnected) return
+      const files = ev.dataTransfer.files
+      app.run(() => fromFile(files.length === 1 && files[0]))
+    }
+    m.addEventListener('close', () => { m.ondrop = null }, { once: true })
+  }
   grid.onclick = open.onclick = (ev) => {
     const key = ev.target.closest('button')?.dataset.key
-    if (key) app.run(() => openDoc('open', { key }))
+    if (key) app.run(() => choose({ key }))
   }
   $('#lib-search').oninput = paint
   $('#lib-search').onkeydown = (ev) => {
@@ -806,10 +885,11 @@ async function persist(mode, name, settings = {}) {
   const owner = $('#modal[open] .dialog-actions')
   const scene = app.scene,
     params = { ...guard(scene), name, ...settings }
-  if (['Player', 'Shuttle'].includes(scene.mainKind)) {
+  const linked = settings.scope >= 0
+  if (['Player', 'Shuttle'].includes(linked ? scene.kind : scene.mainKind)) {
     const image = await call('snapshot', {
       ...guard(scene),
-      main: true,
+      ...(linked ? { scope: settings.scope } : { main: true }),
       width: 640,
       height: 360,
       mode: 'clean',
@@ -818,6 +898,7 @@ async function persist(mode, name, settings = {}) {
     })
     params.preview = image.png
   }
+  if (owner && (!owner.isConnected || !$('#modal').open)) return
   if (mode === 'publish') params.review = true
   const response = await call(mode === 'pack' ? 'export' : mode, { ...params, pack: mode === 'pack' })
   if (response.replacement) {
@@ -858,11 +939,12 @@ async function persist(mode, name, settings = {}) {
         notice.hidden = true
         if (response.session !== app.scene.session || response.revision !== app.scene.revision)
           throw Error('蓝图已变化，请重新保存后导出。')
-        return save('publish', false, null, response.path)
+        return save('publish', { linked, saved: { path: response.path, name, settings } })
       })
     }
   }
   if (owner?.isConnected) close()
+  return true
 }
 function published(response, settings) {
   if (response.unchanged) return toast('本地 Mod 已是最新版本')
@@ -883,9 +965,9 @@ export function askClose(name) {
     d.showModal()
   })
 }
-export async function save(mode = 'save', as = false, afterSave, savedPath) {
+export async function save(mode, { saveAs = false, afterSave, saved, linked = false } = {}) {
   const s = app.scene
-  if (mode === 'save' && !as && s.project && s.project === s.mainName) {
+  if (mode === 'save' && !saveAs && !linked && s.project && s.project === s.mainName) {
     app.saving = persist('save', s.mainName)
     try {
       await app.saving
@@ -894,45 +976,65 @@ export async function save(mode = 'save', as = false, afterSave, savedPath) {
     }
     return afterSave?.()
   }
-  const title =
-    mode === 'pack'
-      ? '导出 Mod 压缩包'
-      : mode === 'publish'
-        ? '导出至本地 Mod'
-        : mode === 'export'
-          ? '导出 .sub 文件'
-          : '保存项目'
-  const destination = mode === 'publish' ? 'Barotrauma / LocalMods'
+  const source = linked ? { scope: s.scope } : {}
+  const chooseFormat = linked && mode === 'export'
+  const formats = { export: '.sub 文件', pack: 'Mod 压缩包', publish: '本地 Mod' }
+  if (chooseFormat && s.scopeTextures) {
+    delete formats.export
+    mode = 'pack'
+  }
+  const titles = { pack: '导出 Mod 压缩包', publish: '导出至本地 Mod', export: '导出 .sub 文件', save: '保存项目' }
+  let title = titles[mode]
+  if (linked) title = chooseFormat ? '单独导出关联艇' : mode === 'save' ? '关联艇另存为项目' : '导出关联艇至本地 Mod'
+  else if (s.scope >= 0) title += ' · 整艇'
+  const destination = () => mode === 'publish' ? 'Barotrauma / LocalMods'
     : mode === 'save' ? 'SubStudio / Projects'
     : window.chrome?.webview ? '' : '浏览器下载'
-  const configurable =
-    ['Player', 'Shuttle'].includes(s.mainKind) || (s.mainKind === 'OutpostModule' && mode !== 'export')
-  const info = configurable ? await call('save_options', guard(s)) : null
+  const kind = linked ? s.kind : s.mainKind
+  const configurable = ['Player', 'Shuttle'].includes(kind) || (kind === 'OutpostModule' && mode !== 'export')
+  const info = configurable ? await call('save_options', { ...guard(s), ...source }) : null
   const copy = info?.harbor?.enabled && info.nameInUse && !s.canUpdate && !s.project
-  const name = copy ? s.mainName.slice(0, 28) + ' 改' : s.mainName
+  const name = saved?.name ?? (linked ? s.meta.name : copy ? s.mainName.slice(0, 28) + ' 改' : s.mainName)
   const publish = info?.harbor && mode === 'save' && !afterSave
+  const initial = linked && saved ? { ...info, ship: { ...info.ship, ...saved.settings.ship },
+    description: saved.settings.description ?? info.description } : info
   const modal = dialog(
     title,
-    `<label class="field">${mode === 'publish' ? '内容包与蓝图名称' : '蓝图名称'}<input autofocus id="save-name" maxlength="30" value="${esc(name)}"></label>
-    ${destination ? `<p class="save-target">${icon('folder-open', 16)}${destination}</p>` : ''}
-    ${savedPath ? `<p class="save-target">来自 ${esc(savedPath)}</p>` : ''}
-    ${saveFields(info)}
-    ${s.scope >= 0 ? '<p>包含主艇和关联潜艇</p>' : ''}
-    ${s.issues.length ? '<p class="notice">检查提示 · ' + s.issues.length + ' 项</p>' : ''}`,
+    `${chooseFormat ? `<div class="tabs" id="linked-formats">${Object.entries(formats).map(([key, label]) =>
+      `<button type="button" data-format="${key}">${label}</button>`).join('')}</div>` : ''}
+    <label class="field">${mode === 'publish' ? '内容包与蓝图名称' : '蓝图名称'}<input autofocus id="save-name" maxlength="30" value="${esc(name)}"></label>
+    <p class="save-target" id="save-destination" ${destination() ? '' : 'hidden'}>${icon('folder-open', 16)}<span>${destination()}</span></p>
+    ${saved ? `<p class="save-target">来自 ${esc(saved.path)}</p>` : ''}
+    ${saveFields(initial)}
+    ${(linked || s.scope < 0) && s.issues.length ? '<p class="notice">检查提示 · ' + s.issues.length + ' 项</p>' : ''}`,
     (publish ? `<button class="outline" id="save-publish">${icon('package')}导出本地 Mod</button>` : '') +
       cancel + (mode === 'save' ? ok('保存', 'save') : ok('导出', 'download')),
     info ? 'save-options' : ''
   )
   const read = info ? initSaveFields(modal, info, app.catalog) : () => ({})
+  if (chooseFormat) {
+    const tabs = $$('#linked-formats button')
+    const target = $('#save-destination')
+    function choose(key) {
+      mode = key
+      for (const tab of tabs) {
+        const active = tab.dataset.format === mode
+        tab.classList.toggle('active', active)
+        tab.setAttribute('aria-pressed', String(active))
+      }
+      target.hidden = !destination()
+      target.querySelector('span').textContent = destination()
+    }
+    for (const tab of tabs) tab.onclick = () => choose(tab.dataset.format)
+    choose(mode)
+  }
   const input = $('#save-name')
   input.select()
   async function submit(destination) {
     if (!input.value.trim()) throw Error('请填写蓝图名称')
     if (s.document !== app.scene.document || s.session !== app.scene.session || s.revision !== app.scene.revision)
       throw Error('蓝图已变化，请重新打开保存窗口。')
-    const settings = read()
-    await persist(destination, input.value.trim(), settings)
-    await afterSave?.()
+    if (await persist(destination, input.value.trim(), { ...source, ...read() })) await afterSave?.()
   }
   on('#confirm', () => submit(mode))
   if (publish) on('#save-publish', () => submit('publish'))

@@ -438,6 +438,142 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual(self.editor.root.find("LinkedSubmarine").get("dimensions"), "80,50")
         self.assertEqual(self.editor.root.get("name"), "主艇")
 
+    def open_carrier(self):
+        root = new_design("主艇", "Player", "1.0", "Vanilla")
+        ET.SubElement(root, "Hull", ID="1", rect="0,0,480,320")
+        for i, name in enumerate(("甲艇", "乙艇")):
+            sub = ET.SubElement(root, "LinkedSubmarine", name=name, type="Player", tags="Shuttle",
+                                pos=f"{i * 128},100", price="4200", dimensions="80,50")
+            ET.SubElement(sub, "Hull", ID="1", rect="0,0,80,50")
+        self.call("import", data=base64.b64encode(encode(root)).decode(), discard=True)
+        return self.call("scope", scope=1)
+
+    def test_save_linked_copy_preserves_main_project_and_dirty_state(self):
+        self.open_carrier()
+        main = Path(self.call("save")["path"])
+        self.call("edit", dryRun=False, operations=[dict(op="move", id=1, dx=16)])
+        before = self.call("status")
+        self.assertEqual(self.call("save_options", scope=1)["ship"]["price"], 4200)
+        self.assertEqual(self.call("scene", scope=0)["meta"]["name"], "甲艇")
+        self.assertEqual(self.call("scene", scope=-1)["meta"]["name"], "主艇")
+        for scope in (False, None, 2, -2):
+            with self.subTest(scope=scope), self.assertRaises(ValueError):
+                self.call("export", scope=scope)
+        with self.assertRaises(ValueError):
+            self.call("scene", scope=0, operations=[dict(op="move", id=1, dx=16)])
+        with self.assertRaises(ValueError):
+            self.call("save_options", scope=1, ship={"price": 13000}, dryRun=False)
+        with self.assertRaises(Conflict):
+            self.call("save", name="主艇", scope=1)
+        copy = self.call("save", name="拖船", scope=1, ship={"price": 13000}, description="独立版")
+        standalone = decode(Path(copy["path"]).read_bytes())
+        self.assertEqual((standalone.tag, standalone.get("name"), standalone.get("tags")), ("Submarine", "拖船", "Shuttle"))
+        self.assertEqual((standalone.get("price"), standalone.get("description")), ("13000", "独立版"))
+        self.assertEqual(standalone.find("Hull").get("rect"), "16,0,80,50")
+        with self.assertRaises(Conflict):
+            self.call("save", name="拖船", scope=0)
+        now = self.call("status")
+        for key in ("session", "document", "revision", "scope", "project", "dirty", "canUndo"):
+            self.assertEqual(before[key], now[key])
+        self.assertTrue(now["dirty"])
+        self.assertEqual(self.editor.project, main)
+        self.assertEqual(self.editor.library.path(self.key("拖船")), Path(copy["path"]))
+        self.assertEqual(decode(main.read_bytes()).findall("LinkedSubmarine")[1].find("Hull").get("rect"), "0,0,80,50")
+        self.call("save")
+        child = decode(main.read_bytes()).findall("LinkedSubmarine")[1]
+        self.assertEqual((child.get("name"), child.get("price"), child.find("Hull").get("rect")),
+                         ("乙艇", "4200", "16,0,80,50"))
+
+    def test_linked_artwork_isolated_across_save_replace_and_undo(self):
+        self.open_carrier()
+        paint = self.add_decal("子艇贴图")
+        self.call("scope", scope=-1)
+        main_paint = self.add_decal("主艇贴图")
+        main = Path(self.call("save")["path"])
+        self.assertEqual(decode(self.call("export", scope=0)).get("name"), "甲艇")
+        with self.assertRaisesRegex(ValueError, "自定义贴图"):
+            self.call("export", scope=1)
+        with ZipFile(BytesIO(self.call("export", scope=1, pack=True))) as pack:
+            self.assertIn(f"乙艇/Skins/{paint}.png", pack.namelist())
+            self.assertNotIn(f"乙艇/Skins/{main_paint}.png", pack.namelist())
+            self.assertEqual([n for n in pack.namelist() if n.endswith(".sub")], ["乙艇/乙艇.sub"])
+        project = Path(self.call("save", scope=1)["path"])
+        self.call("save")
+        self.assertTrue((asset_folder(main) / "Skins" / f"{main_paint}.png").is_file())
+        self.open_carrier()
+        with self.assertRaisesRegex(ValueError, "贴图"):
+            self.call("replace_linked", scope=0, data=base64.b64encode(project.read_bytes()).decode())
+        args = dict(scope=0, key=self.key("乙艇"))
+        plan = self.call("replace_linked", **args)
+        self.assertEqual(self.call("status")["customTextures"], 0)
+        self.call("replace_linked", **args, token=plan["token"], dryRun=False)
+        self.assertEqual(self.call("status")["customTextures"], 1)
+        self.assertEqual(self.call("status")["scopeTextures"], 0)
+        self.assertEqual(self.call("undo")["customTextures"], 0)
+        self.assertEqual(self.call("redo")["customTextures"], 1)
+        self.assertTrue(self.call("export", scope=0, pack=True))
+
+    def test_linked_publish_cannot_overwrite_main_or_sibling(self):
+        self.open_carrier()
+        main = Path(self.call("publish")["path"])
+        with self.assertRaises(ValueError):
+            self.call("publish", scope=1, name="主艇", review=True)
+        self.assertEqual(len(decode(main.read_bytes()).findall("LinkedSubmarine")), 2)
+        path = Path(self.call("publish", scope=1)["path"])
+        with self.assertRaises(ValueError):
+            self.call("publish", scope=0, name="乙艇", review=True)
+        options = dict(scope=1, description="换装", review=True)
+        review = self.call("publish", **options)
+        self.assertNotEqual(decode(path.read_bytes()).get("description"), "换装")
+        self.call("publish", **options, confirmation=review["confirmation"])
+        self.assertEqual(decode(path.read_bytes()).get("description"), "换装")
+        self.assertFalse(self.call("status")["dirty"])
+
+    def test_linked_project_can_update_its_own_local_mod(self):
+        self.open_carrier()
+        for scope, actions in enumerate((("save", "publish"), ("publish", "save"))):
+            for action in actions:
+                self.call(action, scope=scope)
+        for name in ("甲艇", "乙艇"):
+            self.call("open", key=self.key(name))
+            review = self.call("publish", review=True, description="换装")
+            self.assertEqual(review["replacement"]["name"], name)
+
+    def test_replace_linked_commits_previewed_source_only(self):
+        initial = self.open_carrier()
+        replacement = new_design("无人艇", "Shuttle", "1.0", "Vanilla, 扩展包")
+        replacement.set("dimensions", "160,70")
+        ET.SubElement(replacement, "Hull", ID="1", rect="0,0,160,70")
+
+        def request():
+            return dict(scope=1, data=base64.b64encode(encode(replacement)).decode())
+
+        args = request()
+        plan = self.call("replace_linked", **args)
+        self.assertFalse(plan["committed"])
+        self.assertEqual(plan["revision"], initial["revision"])
+        replacement.set("price", "2323")
+        with self.assertRaises(Conflict):
+            self.call("replace_linked", **request(), token=plan["token"], dryRun=False)
+        with self.assertRaises(Conflict):
+            self.call("replace_linked", **args, dryRun=False)
+        self.assertFalse(self.call("status")["canUndo"])
+        self.call("focus", ids=[1])
+        self.call("view", selected=[1])
+        self.call("replace_linked", **args, token=plan["token"], dryRun=False)
+        state = self.call("status")
+        self.assertEqual(state["linked"], ["甲艇", "无人艇"])
+        self.assertEqual(state["scope"], 1)
+        self.assertIsNone(state["focus"])
+        self.assertNotEqual(state["scopeRevision"], initial["scopeRevision"])
+        root = decode(self.call("export"))
+        self.assertEqual(root.get("requiredcontentpackages"), "Vanilla, 扩展包")
+        self.assertEqual(root.findall("LinkedSubmarine")[1].get("pos"), "128,100")
+        self.call("undo")
+        self.assertEqual(decode(self.call("export", scope=1)).get("dimensions"), "80,50")
+        self.call("redo")
+        self.assertEqual(decode(self.call("export", scope=1)).get("dimensions"), "160,70")
+
     def test_generation_in_empty_linked_sub_leaves_main_packages_unchanged(self):
         root = new_design("主艇", "Player", "1.0", "Vanilla")
         ET.SubElement(root, "LinkedSubmarine", name="附艇", dimensions="0,0", requiredcontentpackages="Vanilla, Extra")

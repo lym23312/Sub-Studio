@@ -15,7 +15,7 @@ from zipfile import ZipFile
 from PIL import Image
 
 from agent import Client, _campaign_save, _prepare_transfer, schema
-from blueprint import DEFAULT_GAME, decode
+from blueprint import DEFAULT_GAME, decode, kind_of
 from edits import apply
 from installation import BASE
 from scene import Scene
@@ -49,6 +49,11 @@ class AgentTests(unittest.TestCase):
                 {"action": "snapshot", "mode": "palette", "keys": []},
                 {"action": "snapshot", "mode": "palette", "key": "ship", "keys": ["pump"]},
                 {"action": "snapshot", "key": "ship", "operations": []},
+                {"action": "snapshot", "scope": 0, "key": "ship"},
+                {"action": "save_options", "scope": 0, "description": "子艇", "session": "s", "revision": 1},
+                {"action": "replace_linked", "scope": 0, "key": "ship", "path": "a.sub", "session": "s", "revision": 1},
+                {"action": "replace_linked", "key": "ship", "session": "s", "revision": 1},
+                {"action": "replace_linked", "scope": 0, "key": "ship", "dryRun": False, "session": "s", "revision": 1},
                 {"action": "edit", "session": "s", "revision": 1, "dryRun": "true"},
                 {"action": "extract_submarine", "path": ["a.save", "b.save"]},
                 {"action": "extract_submarine", "path": "a.save", "destination": "custom"},
@@ -192,6 +197,46 @@ class AgentTests(unittest.TestCase):
         restored = await call("document", action="undo", **stamp(changed))
         self.assertEqual((await call("inspect", ids=ids))["items"][0]["turret"]["limits"], original["limits"])
         return restored
+
+    async def _linked_trial(self, call, mcp, directory, edited, main):
+        status = await call("document", action="scope", scope=-1, **stamp(edited))
+        child = main.find("LinkedSubmarine")
+        view = await call("snapshot", scope=0, mode="clean", **stamp(status))
+        self.assertEqual((view["scope"], view["name"], view["kind"]), (0, child.get("name"), "Shuttle"))
+        options = await call("save_options", scope=0, **stamp(status))
+        self.assertEqual(options["description"], child.get("description"))
+        invalid = await mcp.call_tool("document", dict(action="save", scope=False, name="误选", **stamp(status)))
+        self.assertTrue(invalid.isError)
+        invalid = await mcp.call_tool("snapshot", dict(
+            scope=0, operations=[dict(op="meta", attrs={"description": "预演"})], **stamp(status)
+        ))
+        self.assertTrue(invalid.isError)
+        path = directory / "独立穿梭艇.sub"
+        result = await call("document", action="export", scope=0, path=str(path), name=path.stem, **stamp(status))
+        self.assertEqual(result["savedScope"], 0)
+        single = decode(path.read_bytes())
+        self.assertEqual((single.tag, kind_of(single), single.get("name")), ("Submarine", "Shuttle", path.stem))
+        self.assertEqual(single.get("description"), child.get("description"))
+        self.assertNotEqual(single.get("previewimage"), main.get("previewimage"))
+        self.assertTrue(single.get("previewimage"))
+        self.assertEqual(len(single), len(child))
+        self.assertFalse({"linkedto", "originalmyport", "filepath", "pos"} & single.attrib.keys())
+        project = await call("document", action="save", scope=0, name="备用艇", ship={"price": 98765}, **stamp(status))
+        self.assertEqual((project["scope"], project["savedScope"], stamp(project)), (-1, 0, stamp(status)))
+        self.assertTrue(project["dirty"])
+        self.assertEqual(decode(Path(project["path"]).read_bytes()).get("price"), "98765")
+        choices = await call("search", source="library", origin="project", kind="Shuttle", q="备用艇")
+        for source, name in ((dict(path=str(path)), path.stem), (dict(key=choices["items"][0]["key"]), "备用艇")):
+            args = dict(action="replace_linked", scope=0, port=1, **source, **stamp(status))
+            preview = await call("document", **args)
+            self.assertEqual((preview["oldName"], preview["name"], preview["childPort"]), (child.get("name"), name, 1))
+            self.assertFalse(preview["committed"])
+            changed = await call("document", **args, token=preview["token"], dryRun=False)
+            self.assertTrue(changed["committed"])
+            self.assertEqual((await call("overview", section="status"))["linked"][0], name)
+            self.assertEqual((await call("history", limit=1))["items"][0]["by"], "MCP")
+            status = await call("document", action="undo", **stamp(changed))
+            self.assertEqual((status["scope"], status["linked"][0]), (-1, child.get("name")))
 
     async def _session(self, port, directory):
         from mcp import ClientSession, StdioServerParameters
@@ -424,3 +469,4 @@ class AgentTests(unittest.TestCase):
                 Image.open(BytesIO(base64.b64decode(restored.get("previewimage")))).size, (640, 360)
             )
             self.assertEqual((await call("overview", section="status"))["scope"], 0)
+            await self._linked_trial(call, mcp, directory, edited, restored)

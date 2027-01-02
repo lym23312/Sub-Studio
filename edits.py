@@ -1511,6 +1511,19 @@ def _geometry_only(operations):
     return all(isinstance(op, dict) and op.get("op") in ("move", "transform") for op in operations)
 
 
+def require_packages(root, names, previous=""):
+    packages = [name.strip() for name in _get(root, "requiredcontentpackages").split(",") if name.strip()]
+    known = {name.strip().casefold() for name in (*packages, *previous.split(","))}
+    initial = len(packages)
+    for name in names:
+        name = (name or "").strip()
+        if name and name.casefold() not in known:
+            packages.append(name)
+            known.add(name.casefold())
+    if len(packages) > initial:
+        _set(root, "requiredcontentpackages", ", ".join(packages))
+
+
 class _Batch:
     def __init__(self, root, catalog, clipboard=None, *, copy_on_write=False, reserve_ids=True):
         self.root = root
@@ -1603,19 +1616,6 @@ class _Batch:
         self.created.append(n)
         return n
 
-    def _require_packages(self, names):
-        packages = [
-            name.strip() for name in _get(self.root, "requiredcontentpackages").split(",") if name.strip()
-        ]
-        known = {p.casefold() for p in packages}
-        initial = len(packages)
-        for name in names:
-            if name and name.casefold() not in known:
-                packages.append(name)
-                known.add(name.casefold())
-        if len(packages) > initial:
-            _set(self.root, "requiredcontentpackages", ", ".join(packages))
-
     def add(self, op):
         kind = op.get("kind", "")
         identifier = op.get("identifier", "")
@@ -1674,7 +1674,7 @@ class _Batch:
                     lights = prefab.get("lights", ())
                     for index, (source, _) in enumerate(item_lights(definition)):
                         _component(e, source, lights[index] if index < len(lights) else None)
-                self._require_packages([prefab.get("package")])
+                require_packages(self.root, [prefab.get("package")])
         attrs = op.get("attrs", {})
         if kind == "Item" and "turret" in prefab and attrs:
             proposed = ET.Element(e.tag, e.attrib)
@@ -2394,7 +2394,7 @@ class _Batch:
             dx = floor(_number(op["x"], "x") - clip.anchor[0] + 0.5)
             dy = floor(_number(op["y"], "y") - clip.anchor[1] + 0.5)
         result = self._clone_group(clip.entities, clip.selected, dx, dy)
-        self._require_packages((*clip.packages, *_entity_packages(clip.entities, self.catalog)))
+        require_packages(self.root, (*clip.packages, *_entity_packages(clip.entities, self.catalog)))
         return result
 
 

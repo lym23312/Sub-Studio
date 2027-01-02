@@ -217,7 +217,8 @@ class LocalEditor:
 
     def handle(self, request, args):
         studio = self.studio
-        if args.get("action") == "scene" and "operations" not in args and "trace" not in args and not args.get("main"):
+        if (args.get("action") == "scene" and not args.get("main")
+                and not any(key in args for key in ("operations", "trace", "scope"))):
             with studio.lock:
                 key = (
                     studio.revision,

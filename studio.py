@@ -20,6 +20,7 @@ from xml.etree import ElementTree as ET
 import assemblies
 import edits
 import harbor
+import linked_sub
 import modules
 from blueprint import (
     Library,
@@ -66,6 +67,7 @@ class Entry:
     batch: int
     edit_scope: int
     affected: frozenset[int]
+    sizes: list[tuple[str, str | None]]
 
 
 @dataclass
@@ -185,7 +187,9 @@ class Studio:
         self.base_preview = root.attrib.pop("previewimage", None) if root is not None else None
         self.document = secrets.token_hex(6) if root is not None else None
         self.pending_publish = None
+        self.linked_projects = {}
         self.root, self.scene, self.scope = root, scene, -1
+        self.scope_revision = 0
         self.undo_list.clear()
         self.redo_list.clear()
         self.history = History()
@@ -200,6 +204,8 @@ class Studio:
 
     @staticmethod
     def _scope(root, scope):
+        if type(scope) is not int:
+            raise ValueError("艇编号应为整数。")
         if scope == -1:
             return root
         children = root.findall("LinkedSubmarine")
@@ -210,8 +216,10 @@ class Studio:
     def _scene(self, root, scope, catalog=None):
         return Scene(self._scope(root, scope), catalog or self.catalog, scope=scope, marks=self.marks)
 
-    def _sync_dimensions(self, root):
-        for group, (original, stored) in zip([root, *root.findall("LinkedSubmarine")], self.original_sizes):
+    def _sync_dimensions(self, root, scope=-1, sizes=None):
+        sizes = self.original_sizes if sizes is None else sizes
+        groups = [root, *root.findall("LinkedSubmarine")] if scope == -1 else [root]
+        for group, (original, stored) in zip(groups, sizes[scope + 1:]):
             size = physical_dimensions(group, self.catalog)
             edits._set(group, "dimensions", stored if size == original else size)
 
@@ -224,15 +232,22 @@ class Studio:
             self.camera["selected"] = [i for i in self.camera["selected"] if i in scene.entities]
         self.root, self.scene, self.scope = root, scene, scope
 
+    def _reset_linked_view(self):
+        self.scope_revision += 1
+        self.focus, self.camera = None, {}
+
     def status(self):
         root = self.root
         opened = root is not None
         name = root.get("name") if opened else None
+        textures = len(self.textures.used(root)) if opened else 0
         return dict(
             session=self.session,
             revision=self.revision,
             catalogRevision=self.catalog_revision,
-            customTextures=len(self.textures.used(root)) if opened else 0,
+            customTextures=textures,
+            scopeTextures=len(self.textures.used(self.scene.root)) if self.scope >= 0 else textures,
+            scopeRevision=self.scope_revision,
             hasDocument=opened,
             document=self.document,
             dirty=self.saved != self.identity,
@@ -392,6 +407,7 @@ class Studio:
             batch=self.revision + 1,
             edit_scope=self.scope,
             affected=affected,
+            sizes=self.original_sizes,
         )
 
     def _restore(self, undo, args):
@@ -403,12 +419,15 @@ class Studio:
         root = parse_xml(zlib.decompress(entry.xml)) if compact else _fork(entry.xml)
         if not entry.rename and self.root.get("name") is not None:
             root.set("name", self.root.get("name"))
-        self._sync_dimensions(root)
+        self._sync_dimensions(root, sizes=entry.sizes)
         scene = self._scene(root, entry.view_scope)
         dst.append(replace(entry, xml=self._snapshot(compact), identity=self.identity, purchase=self.purchase,
-                           view_scope=self.scope))
+                           view_scope=self.scope, sizes=self.original_sizes))
         src.pop()
         self.purchase = entry.purchase
+        if self.original_sizes is not entry.sizes and entry.edit_scope == entry.view_scope:
+            self._reset_linked_view()
+        self.original_sizes = entry.sizes
         self._set_scene(root, scene, entry.view_scope)
         self.identity = entry.identity
         self.revision += 1
@@ -463,16 +482,7 @@ class Studio:
         if module:
             result["module"] = clip.info
         if self.scope >= 0 and target.get("requiredcontentpackages", "") != prior_packages:
-            packages = [p.strip() for p in root.get("requiredcontentpackages", "").split(",") if p.strip()]
-            known = {p.strip().casefold() for p in (*packages, *prior_packages.split(","))}
-            initial = len(packages)
-            for pkg in target.get("requiredcontentpackages", "").split(","):
-                pkg = pkg.strip()
-                if pkg and pkg.casefold() not in known:
-                    packages.append(pkg)
-                    known.add(pkg.casefold())
-            if len(packages) > initial:
-                root.set("requiredcontentpackages", ", ".join(packages))
+            edits.require_packages(root, target.get("requiredcontentpackages", "").split(","), prior_packages)
         next_scene = None
         if not result.get("overrideChanges") and edits._geometry_only(operations):
             next_scene = self.scene._geometry_edit(target)
@@ -527,8 +537,9 @@ class Studio:
         return result, next_scene, textures
 
     def _configured(self, args):
-        root = _fork(self.root)
-        module = kind_of(root) == "OutpostModule"
+        source = self._scope(self.root, args.get("scope", -1))
+        root = _fork(source) if source is self.root else linked_sub.standalone(source)
+        module = source is self.root and kind_of(root) == "OutpostModule"
         purchase = self.purchase if module else None
         if "ship" in args:
             apply_ship_settings(root, self.catalog, args["ship"])
@@ -544,7 +555,7 @@ class Studio:
         if purchase and purchase["enabled"]:
             directions = harbor.connectors(root)
             harbor.configure(root, purchase, self.purchase, directions)
-        changed = root.attrib != self.root.attrib or purchase != self.purchase
+        changed = source is self.root and (root.attrib != source.attrib or purchase != self.purchase)
         return root, purchase, changed, directions
 
     def _remember_settings(self, purchase, args, root):
@@ -557,17 +568,87 @@ class Studio:
         self.history.record(dict(label=label, revision=self.revision + 1, by=actor(args), scope=self.scope,
                                  created=0, changed=0, deleted=0), details)
 
+    def _replace_linked(self, args):
+        scope = args.get("scope")
+        if type(scope) is not int or scope < 0:
+            raise ValueError("请选择要替换的关联艇。")
+        old = self._scope(self.root, scope)
+        dry = args.get("dryRun", True)
+        if type(dry) is not bool:
+            raise ValueError("dryRun 仅接受 true 或 false。")
+        if ("key" in args) == ("data" in args):
+            raise ValueError("请选择一份蓝图库文件或 .sub 文件。")
+        path = None
+        if "key" in args:
+            self.index.result()
+            path = self.library.path(args["key"])
+            raw = path.read_bytes()
+        else:
+            raw = base64.b64decode(args["data"], validate=True)
+        incoming = decode(raw)
+        edits._validate_properties(incoming)
+        catalog, textures = self.textures.linked_assets(self.catalog, path, incoming)
+        child, ports = linked_sub.replace(self.root, scope, incoming, catalog, port=args.get("port"))
+        token = hashlib.blake2s(digest_size=16)
+        token.update(json.dumps([self.session, self.revision, self.catalog_revision, scope,
+                                 args.get("key"), ports["childPort"]]).encode())
+        token.update(raw)
+        for skin in textures.used(child):
+            token.update(json.dumps([skin.identifier, skin.name, skin.base_key]).encode())
+            token.update(skin.png)
+        token = token.hexdigest()
+        if not dry and token != args.get("token"):
+            raise Conflict("替换方案已变化，请重新预览。")
+        preview = Scene(child, catalog, scope=scope, marks=self.marks)
+        summary = dict(session=self.session, revision=self.revision, scope=scope, token=token,
+                       name=preview.name, oldName=old.get("name", ""), kind=preview.kind,
+                       count=len(preview.entities), committed=not dry, **ports)
+        if dry:
+            image = incoming.get("previewimage")
+            if args.get("image") and image and image.startswith("iVBORw0KGgo"):
+                summary["preview"] = image
+            return summary
+
+        root = _fork(self.root)
+        root[list(self.root).index(old)] = child
+        edits.require_packages(root, child.get("requiredcontentpackages", "").split(","))
+        scene = preview if self.scope == scope else self._scene(root, self.scope, catalog)
+        sizes = self.original_sizes.copy()
+        sizes[scope + 1] = physical_dimensions(child, catalog), edits._get(child, "dimensions", None)
+        before = [int(value) for node in old if (value := edits._get(node, "ID"))]
+        after = list(preview.entities)
+        label = f"替换关联艇 · {summary['oldName']} → {preview.name}"
+        entry = self._capture(label, False, False, dict(created=after, deleted=before, changed=[]))
+        entry.edit_scope = scope
+        self.undo_list.append(entry)
+        self.redo_list.clear()
+        self.original_sizes = sizes
+        if catalog is not self.catalog:
+            self.catalog, self.textures = catalog, textures
+            self.catalog_revision += 1
+        if self.scope == scope:
+            self._reset_linked_view()
+        self._set_scene(root, scene, self.scope)
+        self.identity = secrets.token_hex(6)
+        self.revision += 1
+        self.history.record(dict(label=label, revision=self.revision, by=actor(args), scope=scope,
+                                 created=len(after), deleted=len(before), changed=0), None, entry.affected, after)
+        return dict(summary, revision=self.revision)
+
     def _save_options(self, args):
         self._require_document()
+        source = self._scope(self.root, args.get("scope", -1))
         writing = any(k in args for k in ("ship", "harbor", "description"))
         if writing or "session" in args or "revision" in args:
             self._guard(args)
         if type(args.get("dryRun", True)) is not bool:
             raise ValueError("dryRun 仅接受 true 或 false。")
         if writing:
+            if source is not self.root:
+                raise ValueError("请在单独导出或另存关联艇时传入保存设置。")
             root, purchase, changed, directions = self._configured(args)
         else:
-            root, purchase, changed, directions = self.root, self.purchase, False, None
+            root, purchase, changed, directions = source, self.purchase if source is self.root else None, False, None
         result = {}
         if kind_of(root) == "OutpostModule":
             data = purchase or harbor.DEFAULT
@@ -587,7 +668,7 @@ class Studio:
             self._remember_settings(purchase, args, root)
             self._set_scene(root, scene, self.scope)
             self.revision += 1
-        return dict(result, session=self.session, revision=self.revision, name=root.get("name"),
+        return dict(result, session=self.session, revision=self.revision, scope=args.get("scope", -1), name=root.get("name"),
                     description=root.get("description", ""), kind=kind_of(root), changed=changed, committed=commit)
 
     def _module_in_use(self, name, *, publishing=False):
@@ -609,10 +690,11 @@ class Studio:
         return False
 
     def _export(self, args):
+        scope = args.get("scope", -1)
         root, purchase, changed, directions = self._configured(args)
         edits._validate_properties(root)
         preview = args.get("preview")
-        if not preview and self.identity == self.saved:
+        if scope == -1 and not preview and self.identity == self.saved:
             preview = self.base_preview
         if preview and kind_of(root) not in ("Player", "Shuttle"):
             preview = None
@@ -625,34 +707,72 @@ class Studio:
                     raise ValueError(" ".join(errors))
             if self._module_in_use(root.get("name"), publishing=args["action"] == "publish"):
                 raise ValueError("已有同名站点或遗迹模块，请给新模块换个名称。")
-        required = [p.strip() for p in root.get("requiredcontentpackages", "").split(",") if p.strip()]
-        for skin in self.textures.used(root):
-            if skin.source_package and skin.source_package not in required:
-                required.append(skin.source_package)
-                root.set("requiredcontentpackages", ", ".join(required))
-        self._sync_dimensions(root)
+        edits.require_packages(root, (s.source_package for s in self.textures.used(root)))
+        self._sync_dimensions(root, scope)
         return root, purchase, changed
+
+    def _publication_owner(self, scope, name):
+        owner = library_key(self.project) if self.project else self.document
+        if scope == -1:
+            return owner
+        target = self.library.projects / f"{name}.sub"
+        stamp = self.linked_projects.get((scope, target))
+        if stamp and target.is_file() and file_stamp(target) == stamp:
+            return library_key(target)
+        return f"{owner}/linked/{scope}"
+
+    def _write_project(self, root, purchase, scope):
+        standalone = scope >= 0
+        folder = self.library.projects
+        folder.mkdir(parents=True, exist_ok=True)
+        target = folder / f"{root.get('name')}.sub"
+        same_file = not standalone and target == self.project
+        if same_file and (not target.is_file() or file_stamp(target) != self.project_stamp):
+            raise Conflict("项目已被外部修改或删除，请使用新名称另存。")
+        if not same_file and target.exists():
+            raise Conflict("已存在同名项目，请使用其他名称。")
+        data = encode(root)
+        key = library_key(target)
+        with ExitStack() as rollback:
+            if not same_file:
+                document = self._publication_owner(scope, target.stem) if standalone or not self.project else None
+                self.library.bind_project(target, document, rollback)
+                if not standalone:
+                    previous = self._read_marks(key)
+                    if previous != self.marks:
+                        self._write_marks(key, self.marks)
+                        rollback.callback(self._write_marks, key, previous)
+            textures = copy.copy(self.textures) if standalone else self.textures
+            textures.save(target, root, same_file, data, harbor=purchase)
+            rollback.pop_all()
+        if standalone:
+            self.linked_projects[scope, target] = file_stamp(target)
+        return target
 
     def _save(self, args):
         root, purchase, changed = self._export(args)
+        scope = args.get("scope", -1)
+        standalone = scope >= 0
         name = root.get("name")
         publish = args["action"] == "publish"
         self.index.result()
         folder = self.library.locals / name
         replace = publish and (args.get("update") is True or args.get("confirmation") is not None
                                or (args.get("review") is True and folder.exists()))
-        local = replace and self.origin == "local" and self.source == folder / f"{name}.sub"
-        if replace and name != self.root.get("name"):
+        local = not standalone and replace and self.origin == "local" and self.source == folder / f"{name}.sub"
+        if replace and not standalone and name != self.root.get("name"):
             raise ValueError("仅可使用当前蓝图的原名更新本地 Mod。")
-        scene = self._scene(root, self.scope) if not publish or (local and not self.project) else None
+        update = not standalone and (not publish or (local and not self.project))
+        scene = self._scene(root, self.scope) if update else None
+        result = dict(name=name, savedScope=scope) if standalone else {}
         backup = None
         if publish:
             registration = purchase if purchase and purchase["enabled"] else None
-            owner = library_key(self.project) if self.project else self.document
+            owner = self._publication_owner(scope, name)
             skins = self.textures.used(root)
             if replace:
                 confirmation = args.get("confirmation")
-                options = {k: args.get(k) for k in ("revision", "name", "ship", "harbor", "description", "preview")}
+                options = {k: args.get(k) for k in ("revision", "scope", "name", "ship", "harbor", "description", "preview")}
                 pending = self.pending_publish
                 self.pending_publish = None
                 if confirmation is not None and (not pending or pending[:2] != (confirmation, options)):
@@ -664,10 +784,10 @@ class Studio:
                     harbor_stamp=self.harbor_stamp, token=token, expected=pending[2:] if confirmation is not None else None,
                 )
                 if not review["files"] and not review["removed"]:
-                    return dict(self.status(), path=review["path"], unchanged=True)
+                    return dict(self.status(), path=review["path"], unchanged=True, **result)
                 if confirmation is None:
                     self.pending_publish = token, options, review, files
-                    return dict(self.status(), replacement=review, confirmation=token)
+                    return dict(self.status(), replacement=review, confirmation=token, **result)
                 target = Path(review["path"])
                 backup = review["backup"]
                 if local:
@@ -676,26 +796,9 @@ class Studio:
             else:
                 target = self.library.publish(root, self.version, skins, purchase=registration, owner=owner)
         else:
-            folder = self.library.projects
-            folder.mkdir(parents=True, exist_ok=True)
-            target = folder / f"{name}.sub"
-            same_file = target == self.project
-            if same_file and (not target.is_file() or file_stamp(target) != self.project_stamp):
-                raise Conflict("项目已被外部修改或删除，请使用新名称另存。")
-            if not same_file and target.exists():
-                raise Conflict("已存在同名项目，请使用其他名称。")
-            data = encode(root)
-            key = library_key(target)
-            with ExitStack() as rollback:
-                if not same_file:
-                    self.library.bind_project(target, self.document if not self.project else None, rollback)
-                    previous = self._read_marks(key)
-                    if previous != self.marks:
-                        self._write_marks(key, self.marks)
-                        rollback.callback(self._write_marks, key, previous)
-                self.textures.save(target, root, same_file, data, harbor=purchase)
-                rollback.pop_all()
-            self.marks_key = key
+            target = self._write_project(root, purchase, scope)
+        if not publish and not standalone:
+            self.marks_key = library_key(target)
             self.project, self.project_stamp = target, file_stamp(target)
             self.saved_location = (target, "project")
             self.imported = None
@@ -714,8 +817,11 @@ class Studio:
             self.root, self.scene = root, scene
             self.saved = self.identity
         self.index = self.pool.submit(self.library.refresh, self.catalog)
-        self.revision += 1
-        return dict(self.status(), path=str(target), **({"backup": backup} if backup else {}))
+        if not standalone:
+            self.revision += 1
+        if backup:
+            result["backup"] = backup
+        return dict(self.status(), path=str(target), **result)
 
     def _catalog_find(self, args):
         result = []
@@ -1000,11 +1106,15 @@ class Studio:
                     attached=[],
                     activity=[],
                 )
-            if args.get("main") and self.scope != -1:
+            scope = args.get("scope", -1 if args.get("main") else self.scope)
+            if args.get("main") and scope != -1:
+                raise ValueError("请单独指定主艇或关联艇。")
+            if type(scope) is not int or scope != self.scope:
                 if "operations" in args:
                     raise ValueError("请在当前作用域中预演修改。")
-                scene = self._scene(self.root, -1)
-                state["scope"] = -1
+                scene = self._scene(self.root, scope)
+                state["scope"] = scope
+                state["scopeTextures"] = len(self.textures.used(scene.root))
             if "operations" in args:
                 state["result"], scene, textures = self._edit(args, False)
                 if textures is not self.textures:
@@ -1163,12 +1273,14 @@ class Studio:
                     self.revision += 1
             return dict(session=self.session, revision=self.revision, catalogRevision=self.catalog_revision, **info)
         if action == "scope":
-            scope = int(args["scope"])
+            scope = args["scope"]
             scene = self._scene(self.root, scope)
             self.scope, self.scene = scope, scene
             self.camera, self.focus = {}, None
             self.revision += 1
             return self.status()
+        if action == "replace_linked":
+            return self._replace_linked(args)
         if action == "edit":
             if not isinstance(args.get("dryRun", True), bool):
                 raise ValueError("dryRun 仅接受 true 或 false。")
